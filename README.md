@@ -121,7 +121,11 @@ qqzone-spectator export-pdf --target-qq 1224944928
 
 - `qqzone-spectator init-db`：初始化数据库并同步目标账号。
 - `qqzone-spectator list-targets`：列出已启用采集目标。
-- `qqzone-spectator crawl-once [--no-push]`：执行一次采集，可用于补抓历史动态；仅当 `PUSH_ENABLED=true` 时才会推送。
+- `qqzone-spectator crawl-once [--no-push] [--since DATETIME] [--until DATETIME] [--limit N]`：执行一次采集，可用于补抓历史动态；仅当 `PUSH_ENABLED=true` 时才会推送。
+  - `--since DATETIME`：仅采集发布时间不早于此时间的动态。支持格式：`2024-01-01`、`2024-01-01T12:00:00`、`2024-01-01 12:00:00`、`1704067200`（Unix 秒级时间戳）。无时区信息默认视为 UTC。
+  - `--until DATETIME`：仅采集发布时间不晚于此时间的动态。格式同 `--since`。
+  - `--limit N`：每个目标最大抓取条数，设为 0 则使用 `.env` 中 `FETCH_LIMIT` 的值（默认 20）。时间范围采集时建议增大此值。
+  - 仅指定 `--since` 时，采集从该时间至此刻的动态；仅指定 `--until` 时，采集所有可见的不晚于该时间的动态；同时指定时，采集该时间范围内的动态。
 - `qqzone-spectator run [--interval SECONDS] [--no-push]`：循环采集，只处理本次启动秒及之后新发布的动态；仅当 `PUSH_ENABLED=true` 时才会推送。
 - `qqzone-spectator export-pdf --target-qq QQ号 [--output 路径] [--limit N] [--no-images]`：导出单目标 PDF。
 - 全局参数：`--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}`、`--env-file PATH`；可写在子命令前后。
@@ -131,6 +135,15 @@ qqzone-spectator export-pdf --target-qq 1224944928
 ```bash
 qqzone-spectator run --interval 15 --log-level INFO
 qqzone-spectator --env-file .env.test crawl-once --no-push
+
+# 采集 2024 年 1 月 1 日起的所有动态
+qqzone-spectator crawl-once --since 2024-01-01 --limit 500
+
+# 采集指定日期范围内的动态
+qqzone-spectator crawl-once --since 2024-01-01 --until 2024-06-30 --limit 1000
+
+# 采集截止到某个时间点的所有动态
+qqzone-spectator crawl-once --until 2024-12-31T23:59:59 --limit 2000
 ```
 
 ## PDF 导出说明

@@ -331,3 +331,101 @@ class TestFetchTargetNickname:
         assert first == "士不可以不弘毅"
         assert second == "士不可以不弘毅"
         assert len(responses.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# _post_created_time
+# ---------------------------------------------------------------------------
+
+class TestPostCreatedTime:
+    def test_int_created_time(self):
+        assert QzoneClient._post_created_time({"created_time": 1704067200}) == 1704067200
+
+    def test_string_created_time_digits(self):
+        assert QzoneClient._post_created_time({"created_time": "1704067200"}) == 1704067200
+
+    def test_float_truncated_to_int(self):
+        assert QzoneClient._post_created_time({"created_time": 1704067200.9}) == 1704067200
+
+    def test_negative_int_returns_none(self):
+        assert QzoneClient._post_created_time({"created_time": -1}) is None
+
+    def test_zero_returns_none(self):
+        assert QzoneClient._post_created_time({"created_time": 0}) is None
+
+    def test_fallback_to_time_field(self):
+        assert QzoneClient._post_created_time({"time": 1704067200}) == 1704067200
+
+    def test_fallback_priority_created_time_over_time(self):
+        item = {"created_time": 1704067200, "time": 99999}
+        assert QzoneClient._post_created_time(item) == 1704067200
+
+    def test_iso_string_parsed(self):
+        result = QzoneClient._post_created_time({"created_time": "2024-01-01T00:00:00+00:00"})
+        assert result == 1704067200
+
+    def test_invalid_string_falls_through(self):
+        item = {"created_time": "not-a-date", "time": 1704067200}
+        assert QzoneClient._post_created_time(item) == 1704067200
+
+    def test_empty_string_skipped(self):
+        item = {"created_time": "  ", "time": 1704067200}
+        assert QzoneClient._post_created_time(item) == 1704067200
+
+    def test_no_matching_keys_returns_none(self):
+        assert QzoneClient._post_created_time({"foo": "bar"}) is None
+
+    def test_empty_dict_returns_none(self):
+        assert QzoneClient._post_created_time({}) is None
+
+
+# ---------------------------------------------------------------------------
+# fetch_posts with since_timestamp
+# ---------------------------------------------------------------------------
+
+class TestFetchPostsWithSinceTimestamp:
+    def test_stops_when_all_posts_before_since(self):
+        client = QzoneClient("100", "uin=o100; p_skey=skey123;")
+        with (
+            patch.object(client, "_fetch_page", return_value={
+                "code": 0, "msglist": [
+                    {"tid": "old1", "created_time": 1704067100},
+                    {"tid": "old2", "created_time": 1704067101},
+                ], "total": 2,
+            }),
+            patch("qqzone_spectator.collector.client.time.sleep"),
+        ):
+            posts = client.fetch_posts("200", num=20, since_timestamp=1704067200)
+
+        assert posts == []
+
+    def test_continues_when_some_posts_after_since(self):
+        client = QzoneClient("100", "uin=o100; p_skey=skey123;")
+        with (
+            patch.object(client, "_fetch_page", return_value={
+                "code": 0, "msglist": [
+                    {"tid": "new1", "created_time": 1704067300},
+                    {"tid": "old1", "created_time": 1704067100},
+                ], "total": 2,
+            }),
+            patch("qqzone_spectator.collector.client.time.sleep"),
+        ):
+            posts = client.fetch_posts("200", num=20, since_timestamp=1704067200)
+
+        assert len(posts) == 2
+        assert posts[0]["tid"] == "new1"
+        assert posts[1]["tid"] == "old1"
+
+    def test_since_none_unchanged_behavior(self):
+        client = QzoneClient("100", "uin=o100; p_skey=skey123;")
+        with (
+            patch.object(client, "_fetch_page", return_value={
+                "code": 0, "msglist": [
+                    {"tid": "t1", "created_time": 1704067200},
+                ], "total": 1,
+            }),
+            patch("qqzone_spectator.collector.client.time.sleep"),
+        ):
+            posts = client.fetch_posts("200", num=20, since_timestamp=None)
+
+        assert len(posts) == 1

@@ -89,16 +89,22 @@ class SchedulerService:
         *,
         push_enabled: bool = False,
         published_after: int | None = None,
+        published_before: int | None = None,
+        fetch_limit: int | None = None,
     ) -> dict[str, int]:
         targets = self.db.list_targets()
         if not targets:
             raise RuntimeError("No target QQ found. Set TARGET_QQS and run init-db first.")
 
+        effective_fetch_limit = fetch_limit if fetch_limit is not None else self.config.fetch_limit
+
         LOGGER.info(
-            "CRAWL_START targets=%s fetch_limit=%s push_enabled=%s",
+            "CRAWL_START targets=%s fetch_limit=%s push_enabled=%s published_after=%s published_before=%s",
             len(targets),
-            self.config.fetch_limit,
+            effective_fetch_limit,
             push_enabled,
+            published_after,
+            published_before,
         )
 
         run_id = self.db.record_crawl_start()
@@ -106,12 +112,15 @@ class SchedulerService:
         inserted_posts = 0
         skipped_owner_mismatch = 0
         skipped_before_start = 0
+        skipped_after_end = 0
         cutoff = published_after
 
         try:
             for target_qq in targets:
                 LOGGER.info("TARGET_START qq=%s", target_qq)
-                raw_posts = self.qzone_client.fetch_posts(target_qq, num=self.config.fetch_limit)
+                raw_posts = self.qzone_client.fetch_posts(
+                    target_qq, num=effective_fetch_limit, since_timestamp=published_after
+                )
                 posts = parse_posts(target_qq, raw_posts)
                 self._populate_author_names(target_qq, posts)
                 fetched_posts += len(posts)
@@ -130,6 +139,19 @@ class SchedulerService:
                                 post.created_at,
                                 created_at,
                                 cutoff,
+                            )
+                            continue
+
+                    if published_before is not None:
+                        created_at = parse_post_created_at_seconds(post.created_at)
+                        if created_at is not None and created_at > published_before:
+                            skipped_after_end += 1
+                            LOGGER.debug(
+                                "AFTER_END_SKIP qq=%s post=%s created_at=%s published_before=%s",
+                                post.target_qq,
+                                post.post_id,
+                                created_at,
+                                published_before,
                             )
                             continue
 
@@ -182,18 +204,20 @@ class SchedulerService:
             )
 
             LOGGER.info(
-                "CRAWL_DONE run_id=%s fetched=%s inserted=%s skipped_before_start=%s skipped_owner_mismatch=%s",
+                "CRAWL_DONE run_id=%s fetched=%s inserted=%s skipped_before_start=%s skipped_owner_mismatch=%s skipped_after_end=%s",
                 run_id,
                 fetched_posts,
                 inserted_posts,
                 skipped_before_start,
                 skipped_owner_mismatch,
+                skipped_after_end,
             )
             return {
                 "fetched": fetched_posts,
                 "inserted": inserted_posts,
                 "skipped_before_start": skipped_before_start,
                 "skipped_owner_mismatch": skipped_owner_mismatch,
+                "skipped_after_end": skipped_after_end,
             }
         except Exception as exc:
             self.db.record_crawl_finish(
@@ -204,12 +228,13 @@ class SchedulerService:
                 error_message=str(exc),
             )
             LOGGER.error(
-                "CRAWL_FAILED run_id=%s fetched=%s inserted=%s skipped_before_start=%s skipped_owner_mismatch=%s error=%s",
+                "CRAWL_FAILED run_id=%s fetched=%s inserted=%s skipped_before_start=%s skipped_owner_mismatch=%s skipped_after_end=%s error=%s",
                 run_id,
                 fetched_posts,
                 inserted_posts,
                 skipped_before_start,
                 skipped_owner_mismatch,
+                skipped_after_end,
                 exc,
             )
             raise

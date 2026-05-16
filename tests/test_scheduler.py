@@ -206,6 +206,51 @@ class TestCrawlOnce:
         rows = db.conn.execute("SELECT post_id FROM posts ORDER BY id").fetchall()
         assert [row["post_id"] for row in rows] == ["same-second"]
 
+    def test_published_before_skips_newer_posts(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        before = int(datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+        mock_qzone.fetch_posts.return_value = [
+            _make_raw_post("old", created_time=before - 60),
+            _make_raw_post("new", created_time=before + 60),
+        ]
+        mock_dl.download_image.return_value = None
+
+        result = svc.crawl_once(push_enabled=False, published_before=before)
+
+        assert result["fetched"] == 2
+        assert result["inserted"] == 1
+        assert result["skipped_after_end"] == 1
+        rows = db.conn.execute("SELECT post_id FROM posts ORDER BY id").fetchall()
+        assert [row["post_id"] for row in rows] == ["old"]
+
+    def test_published_after_and_before_together(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        after = int(datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+        before = int(datetime(2025, 1, 3, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+        mock_qzone.fetch_posts.return_value = [
+            _make_raw_post("too_old", created_time=after - 60),
+            _make_raw_post("in_range", created_time=after + 30),
+            _make_raw_post("too_new", created_time=before + 30),
+        ]
+        mock_dl.download_image.return_value = None
+
+        result = svc.crawl_once(push_enabled=False, published_after=after, published_before=before)
+
+        assert result["inserted"] == 1
+        assert result["skipped_before_start"] == 1
+        assert result["skipped_after_end"] == 1
+        rows = db.conn.execute("SELECT post_id FROM posts ORDER BY id").fetchall()
+        assert [row["post_id"] for row in rows] == ["in_range"]
+
+    def test_fetch_limit_override(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        mock_qzone.fetch_posts.return_value = []
+        mock_dl.download_image.return_value = None
+
+        svc.crawl_once(push_enabled=False, fetch_limit=99)
+
+        mock_qzone.fetch_posts.assert_called_once_with("123", num=99, since_timestamp=None)
+
 
 class TestFromConfig:
     def test_creates_onebot_client_when_push_targets_exist(self, tmp_path: Path):
@@ -521,3 +566,60 @@ class TestRunLoop:
 
         mock_sleep.assert_not_called()
         assert "QZONE_COOKIE may be expired" in caplog.text
+
+
+class TestCrawlOnceWithSinceUntil:
+    def test_since_passed_to_fetch_posts(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        mock_qzone.fetch_posts.return_value = [
+            _make_raw_post("t1", created_time=1704067300),
+        ]
+        mock_dl.download_image.return_value = None
+
+        since_ts = 1704067200
+        result = svc.crawl_once(push_enabled=False, published_after=since_ts)
+
+        mock_qzone.fetch_posts.assert_called_once_with("123", num=20, since_timestamp=since_ts)
+        assert result["inserted"] == 1
+
+    def test_until_filters_posts_after_cutoff(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        until_ts = 1704067300
+        mock_qzone.fetch_posts.return_value = [
+            _make_raw_post("before", created_time=1704067200),
+            _make_raw_post("after", created_time=1704067400),
+        ]
+        mock_dl.download_image.return_value = None
+
+        result = svc.crawl_once(push_enabled=False, published_before=until_ts)
+
+        assert result["fetched"] == 2
+        assert result["inserted"] == 1
+        assert result["skipped_after_end"] == 1
+        rows = db.conn.execute("SELECT post_id FROM posts ORDER BY id").fetchall()
+        assert [row["post_id"] for row in rows] == ["before"]
+
+    def test_since_and_until_together(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        since_ts = 1704067200
+        until_ts = 1704067400
+        mock_qzone.fetch_posts.return_value = [
+            _make_raw_post("in_range", created_time=1704067300),
+            _make_raw_post("too_new", created_time=until_ts + 100),
+        ]
+        mock_dl.download_image.return_value = None
+
+        result = svc.crawl_once(push_enabled=False, published_after=since_ts, published_before=until_ts)
+
+        assert result["skipped_after_end"] == 1
+        assert result["inserted"] == 1
+
+    def test_no_since_until_passes_none(self, tmp_path: Path):
+        svc, db, mock_qzone, mock_dl = _make_service(tmp_path, targets=["123"])
+        mock_qzone.fetch_posts.return_value = [_make_raw_post("t1")]
+        mock_dl.download_image.return_value = None
+
+        result = svc.crawl_once(push_enabled=False)
+
+        mock_qzone.fetch_posts.assert_called_once_with("123", num=20, since_timestamp=None)
+        assert result["skipped_after_end"] == 0

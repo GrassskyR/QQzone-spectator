@@ -121,7 +121,11 @@ Main variables in `.env.example`:
 
 - `qqzone-spectator init-db`: initialize schema and sync targets.
 - `qqzone-spectator list-targets`: list enabled target QQ accounts.
-- `qqzone-spectator crawl-once [--no-push]`: run one crawl cycle and backfill visible history; pushes only when `PUSH_ENABLED=true`.
+- `qqzone-spectator crawl-once [--no-push] [--since DATETIME] [--until DATETIME] [--limit N]`: run one crawl cycle and backfill visible history; pushes only when `PUSH_ENABLED=true`.
+  - `--since DATETIME`: only crawl posts published at or after this time. Accepted formats: `2024-01-01`, `2024-01-01T12:00:00`, `2024-01-01 12:00:00`, `1704067200` (Unix timestamp in seconds). No timezone info defaults to UTC.
+  - `--until DATETIME`: only crawl posts published at or before this time. Same format as `--since`.
+  - `--limit N`: max posts per target, overrides `FETCH_LIMIT` from `.env` when > 0. Increase this for time-range crawling.
+  - `--since` alone crawls from that time to now; `--until` alone crawls all visible posts up to that time; both together define a time window.
 - `qqzone-spectator run [--interval SECONDS] [--no-push]`: run in loop mode and only process posts published in the startup second or later; pushes only when `PUSH_ENABLED=true`.
 - `qqzone-spectator export-pdf --target-qq <qq> [--output path] [--limit N] [--no-images]`: export one target PDF.
 - Global options: `--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}` and `--env-file PATH`; both can be placed before or after the subcommand.
@@ -131,6 +135,15 @@ Examples:
 ```bash
 qqzone-spectator run --interval 15 --log-level INFO
 qqzone-spectator --env-file .env.test crawl-once --no-push
+
+# Crawl all posts from January 1, 2024 onwards
+qqzone-spectator crawl-once --since 2024-01-01 --limit 500
+
+# Crawl posts within a specific date range
+qqzone-spectator crawl-once --since 2024-01-01 --until 2024-06-30 --limit 1000
+
+# Crawl posts up to a specific point in time
+qqzone-spectator crawl-once --until 2024-12-31T23:59:59 --limit 2000
 ```
 
 ## PDF Export Notes
