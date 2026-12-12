@@ -81,6 +81,7 @@ class AppConfig:
     push_enabled: bool
     push_private_users: list[int]
     push_groups: list[int]
+    onebot_cookie_refresh: bool = False
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "AppConfig":
@@ -118,6 +119,9 @@ class AppConfig:
             push_enabled=_parse_bool(os.getenv("PUSH_ENABLED", "false"), default=False),
             push_private_users=_parse_csv_int(os.getenv("PUSH_PRIVATE_USERS", "")),
             push_groups=_parse_csv_int(os.getenv("PUSH_GROUPS", "")),
+            onebot_cookie_refresh=_parse_bool(
+                os.getenv("ONEBOT_COOKIE_REFRESH", "false"), default=False
+            ),
         )
 
     def ensure_directories(self) -> None:

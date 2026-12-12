@@ -9,6 +9,7 @@ from .config import AppConfig
 from .db import Database
 from .exporter import PdfExportService
 from .scheduler import SchedulerService
+from .timeutil import parse_datetime_string
 
 
 def build_global_options_parser(*, include_defaults: bool) -> argparse.ArgumentParser:
@@ -57,6 +58,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-push",
         action="store_true",
         help="Disable push actions even when PUSH_ENABLED=true",
+    )
+    crawl_once.add_argument(
+        "--since",
+        default="",
+        help="Only crawl posts published after this time (ISO datetime or unix timestamp)",
+    )
+    crawl_once.add_argument(
+        "--until",
+        default="",
+        help="Only crawl posts published before this time (ISO datetime or unix timestamp)",
+    )
+    crawl_once.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Maximum posts per target (overrides FETCH_LIMIT; 0 = use env default)",
     )
 
     run = subparsers.add_parser(
@@ -110,7 +127,10 @@ def require_crawl_config(config: AppConfig) -> None:
     missing: list[str] = []
     if not config.qzone_uin:
         missing.append("QZONE_UIN")
-    if not config.qzone_cookie:
+    if config.onebot_cookie_refresh:
+        if not config.onebot_base_url:
+            missing.append("ONEBOT_BASE_URL")
+    elif not config.qzone_cookie:
         missing.append("QZONE_COOKIE")
 
     if missing:
@@ -177,12 +197,25 @@ def main() -> None:
         push_enabled = config.push_enabled and not getattr(args, "no_push", False)
 
         if args.command == "crawl-once":
-            result = service.crawl_once(push_enabled=push_enabled)
+            published_after = parse_datetime_string(args.since) if args.since else None
+            published_before = parse_datetime_string(args.until) if args.until else None
+            fetch_limit_val = args.limit if args.limit > 0 else None
+            result = service.crawl_once(
+                push_enabled=push_enabled,
+                published_after=published_after,
+                published_before=published_before,
+                fetch_limit=fetch_limit_val,
+            )
             print(
-                "fetched={fetched} inserted={inserted} skipped_owner_mismatch={skipped}".format(
+                "fetched={fetched} inserted={inserted} "
+                "skipped_before_start={before_start} "
+                "skipped_after_end={after_end} "
+                "skipped_owner_mismatch={mismatch}".format(
                     fetched=result["fetched"],
                     inserted=result["inserted"],
-                    skipped=result.get("skipped_owner_mismatch", 0),
+                    before_start=result.get("skipped_before_start", 0),
+                    after_end=result.get("skipped_after_end", 0),
+                    mismatch=result.get("skipped_owner_mismatch", 0),
                 )
             )
             return

@@ -58,6 +58,18 @@ class TestBuildParser:
         assert args.command == "crawl-once"
         assert args.no_push is True
 
+    def test_crawl_once_with_since_until_limit(self):
+        parser = build_parser()
+        args = parser.parse_args([
+            "crawl-once",
+            "--since", "2024-01-01",
+            "--until", "2024-06-30",
+            "--limit", "100",
+        ])
+        assert args.since == "2024-01-01"
+        assert args.until == "2024-06-30"
+        assert args.limit == 100
+
     def test_run(self):
         parser = build_parser()
         args = parser.parse_args(["run", "--interval", "60"])
@@ -96,15 +108,23 @@ class TestBuildParser:
 # require_crawl_config
 # ---------------------------------------------------------------------------
 class TestRequireCrawlConfig:
-    def _make_config(self, uin: str = "", cookie: str = "") -> AppConfig:
+    def _make_config(
+        self,
+        uin: str = "",
+        cookie: str = "",
+        *,
+        onebot_base_url: str = "",
+        onebot_cookie_refresh: bool = False,
+    ) -> AppConfig:
         return AppConfig(
             project_root=Path("."),
             db_path=Path("test.db"), media_dir=Path("media"),
             qzone_uin=uin, qzone_cookie=cookie, target_qqs=[],
             fetch_limit=1, poll_interval_seconds=30, request_timeout=5,
-            onebot_base_url="", onebot_access_token="",
+            onebot_base_url=onebot_base_url, onebot_access_token="",
             push_enabled=False,
             push_private_users=[], push_groups=[],
+            onebot_cookie_refresh=onebot_cookie_refresh,
         )
 
     def test_missing_uin(self):
@@ -117,6 +137,22 @@ class TestRequireCrawlConfig:
 
     def test_valid(self):
         require_crawl_config(self._make_config(uin="123", cookie="abc"))
+
+    def test_allows_empty_cookie_when_onebot_refresh_enabled(self):
+        require_crawl_config(
+            self._make_config(
+                uin="123",
+                cookie="",
+                onebot_base_url="http://127.0.0.1:5700",
+                onebot_cookie_refresh=True,
+            )
+        )
+
+    def test_missing_onebot_url_when_onebot_refresh_enabled(self):
+        with pytest.raises(RuntimeError, match="ONEBOT_BASE_URL"):
+            require_crawl_config(
+                self._make_config(uin="123", cookie="", onebot_cookie_refresh=True)
+            )
 
 
 class TestMain:
@@ -244,9 +280,11 @@ class TestMain:
         ):
             main()
 
-        mock_service.crawl_once.assert_called_once_with(push_enabled=False)
+        mock_service.crawl_once.assert_called_once_with(
+            push_enabled=False, published_after=None, published_before=None, fetch_limit=None,
+        )
         assert capsys.readouterr().out.strip() == (
-            "fetched=3 inserted=2 skipped_owner_mismatch=1"
+            "fetched=3 inserted=2 skipped_before_start=0 skipped_after_end=0 skipped_owner_mismatch=1"
         )
         mock_db.close.assert_called_once_with()
 
@@ -315,4 +353,94 @@ class TestMain:
             main()
 
         mock_service.run_loop.assert_called_once_with(900, push_enabled=True)
+        mock_db.close.assert_called_once_with()
+
+    def test_crawl_once_since_argument(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        config = _make_config(tmp_path)
+        mock_db = MagicMock()
+        mock_service = MagicMock()
+        mock_service.crawl_once.return_value = {
+            "fetched": 1, "inserted": 1, "skipped_owner_mismatch": 0,
+            "skipped_before_start": 0, "skipped_after_end": 0,
+        }
+
+        monkeypatch.setattr(
+            sys, "argv",
+            ["qqzone-spectator", "crawl-once", "--since", "1704067200"],
+        )
+
+        with (
+            patch("qqzone_spectator.cli.AppConfig.from_env", return_value=config),
+            patch("qqzone_spectator.cli.Database", return_value=mock_db),
+            patch("qqzone_spectator.cli.SchedulerService.from_config", return_value=mock_service),
+        ):
+            main()
+
+        mock_service.crawl_once.assert_called_once_with(
+            push_enabled=False, published_after=1704067200, published_before=None, fetch_limit=None,
+        )
+        mock_db.close.assert_called_once_with()
+
+    def test_crawl_once_until_argument(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        config = _make_config(tmp_path)
+        mock_db = MagicMock()
+        mock_service = MagicMock()
+        mock_service.crawl_once.return_value = {
+            "fetched": 1, "inserted": 1, "skipped_owner_mismatch": 0,
+            "skipped_before_start": 0, "skipped_after_end": 0,
+        }
+
+        monkeypatch.setattr(
+            sys, "argv",
+            ["qqzone-spectator", "crawl-once", "--until", "2024-01-01"],
+        )
+
+        with (
+            patch("qqzone_spectator.cli.AppConfig.from_env", return_value=config),
+            patch("qqzone_spectator.cli.Database", return_value=mock_db),
+            patch("qqzone_spectator.cli.SchedulerService.from_config", return_value=mock_service),
+        ):
+            main()
+
+        call_kwargs = mock_service.crawl_once.call_args.kwargs
+        assert call_kwargs["published_after"] is None
+        assert call_kwargs["published_before"] == 1704067200
+        mock_db.close.assert_called_once_with()
+
+    def test_crawl_once_limit_argument(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        config = _make_config(tmp_path)
+        mock_db = MagicMock()
+        mock_service = MagicMock()
+        mock_service.crawl_once.return_value = {
+            "fetched": 1, "inserted": 1, "skipped_owner_mismatch": 0,
+            "skipped_before_start": 0, "skipped_after_end": 0,
+        }
+
+        monkeypatch.setattr(
+            sys, "argv",
+            ["qqzone-spectator", "crawl-once", "--limit", "50"],
+        )
+
+        with (
+            patch("qqzone_spectator.cli.AppConfig.from_env", return_value=config),
+            patch("qqzone_spectator.cli.Database", return_value=mock_db),
+            patch("qqzone_spectator.cli.SchedulerService.from_config", return_value=mock_service),
+        ):
+            main()
+
+        mock_service.crawl_once.assert_called_once_with(
+            push_enabled=False, published_after=None, published_before=None, fetch_limit=50,
+        )
         mock_db.close.assert_called_once_with()

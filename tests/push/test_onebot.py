@@ -87,6 +87,62 @@ class TestOneBotClientRequests:
         with pytest.raises(RuntimeError, match="OneBot action failed"):
             client.send_private_msg(1, "msg")
 
+    @responses.activate
+    def test_get_cookies_success(self):
+        responses.post(
+            "http://127.0.0.1:5700/get_cookies",
+            json={"status": "ok", "retcode": 0, "data": {"cookies": "uin=o123; p_skey=abc;"}},
+            status=200,
+        )
+        client = OneBotClient("http://127.0.0.1:5700")
+        cookies = client.get_cookies("user.qzone.qq.com")
+        assert cookies == "uin=o123; p_skey=abc;"
+        assert responses.calls[0].request.body == b'{"domain": "user.qzone.qq.com"}'
+
+    @responses.activate
+    def test_get_cookies_empty_raises(self):
+        responses.post(
+            "http://127.0.0.1:5700/get_cookies",
+            json={"status": "ok", "retcode": 0, "data": {"cookies": ""}},
+            status=200,
+        )
+        client = OneBotClient("http://127.0.0.1:5700")
+        with pytest.raises(RuntimeError, match="empty cookies"):
+            client.get_cookies("user.qzone.qq.com")
+
+    @responses.activate
+    def test_get_qzone_cookies_falls_back_to_qzone_root_domain(self):
+        responses.post(
+            "http://127.0.0.1:5700/get_cookies",
+            json={"status": "ok", "retcode": 0, "data": {"cookies": "uin=o123;"}},
+            status=200,
+        )
+        responses.post(
+            "http://127.0.0.1:5700/get_cookies",
+            json={"status": "ok", "retcode": 0, "data": {"cookies": "uin=o123; p_skey=fresh;"}},
+            status=200,
+        )
+        client = OneBotClient("http://127.0.0.1:5700")
+        cookies = client.get_qzone_cookies()
+        assert cookies == "uin=o123; p_skey=fresh;"
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_get_qzone_cookies_all_domains_fail_raises(self):
+        responses.post(
+            "http://127.0.0.1:5700/get_cookies",
+            json={"status": "failed", "retcode": 100, "data": {}},
+            status=200,
+        )
+        responses.post(
+            "http://127.0.0.1:5700/get_cookies",
+            json={"status": "ok", "retcode": 0, "data": {"cookies": "uin=o123;"}},
+            status=200,
+        )
+        client = OneBotClient("http://127.0.0.1:5700")
+        with pytest.raises(RuntimeError, match="Failed to fetch QZone cookies via OneBot"):
+            client.get_qzone_cookies()
+
 
 # ---------------------------------------------------------------------------
 # build_post_message

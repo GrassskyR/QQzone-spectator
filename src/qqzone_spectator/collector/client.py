@@ -9,6 +9,8 @@ from typing import Any
 
 import requests
 
+from ..timeutil import parse_datetime_string
+
 QZONE_MSG_LIST_ENDPOINT = (
     "https://h5.qzone.qq.com/proxy/domain/taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6"
 )
@@ -99,19 +101,26 @@ def cookie_value(cookie: str, key: str) -> str:
 class QzoneClient:
     def __init__(self, uin: str, cookie: str, *, timeout: int = 20) -> None:
         self.uin = uin.strip()
-        self.cookie = cookie.strip()
+        self.cookie = ""
+        self.g_tk = 0
         self.timeout = timeout
         self.session = requests.Session()
         self._nickname_cache: dict[str, str] = {}
 
         if not self.uin:
             raise ValueError("QZONE_UIN is required")
-        if not self.cookie:
+        self.update_cookie(cookie)
+
+    def update_cookie(self, cookie: str) -> None:
+        normalized = cookie.strip()
+        if not normalized:
             raise ValueError("QZONE_COOKIE is required")
 
-        skey = cookie_value(self.cookie, "p_skey") or cookie_value(self.cookie, "skey")
+        skey = cookie_value(normalized, "p_skey") or cookie_value(normalized, "skey")
         if not skey:
             raise ValueError("QZONE_COOKIE must contain p_skey or skey")
+
+        self.cookie = normalized
         self.g_tk = hash33(skey)
 
     def fetch_target_nickname(self, target_qq: str) -> str:
@@ -163,17 +172,17 @@ class QzoneClient:
             self._nickname_cache[normalized_target] = nickname
         return nickname
 
-    def fetch_posts(self, target_qq: str, *, pos: int = 0, num: int = 20) -> list[dict[str, Any]]:
-        expected_total = max(1, int(num))
+    def fetch_posts(self, target_qq: str, *, pos: int = 0, num: int = 20, since_timestamp: int | None = None) -> list[dict[str, Any]]:
+        effective_num = max(1, int(num))
         current_pos = max(0, int(pos))
         posts: list[dict[str, Any]] = []
         seen: set[str] = set()
 
         for _ in range(MAX_PAGE_ROUNDS):
-            if len(posts) >= expected_total:
+            if len(posts) >= effective_num:
                 break
 
-            request_num = min(MAX_PAGE_SIZE, expected_total - len(posts))
+            request_num = min(MAX_PAGE_SIZE, effective_num - len(posts))
             payload: dict[str, Any] | None = None
             for attempt in range(1, PAGE_RETRY_LIMIT + 1):
                 try:
@@ -196,7 +205,7 @@ class QzoneClient:
                                 exc.code,
                                 exc.message,
                             )
-                            return posts[:expected_total]
+                            return posts[:effective_num]
                         raise
 
                     wait_seconds = PAGE_RETRY_BACKOFF_SECONDS * attempt
@@ -221,7 +230,7 @@ class QzoneClient:
                                 request_num,
                                 exc,
                             )
-                            return posts[:expected_total]
+                            return posts[:effective_num]
                         raise
 
                     wait_seconds = PAGE_RETRY_BACKOFF_SECONDS * attempt
@@ -245,6 +254,15 @@ class QzoneClient:
             if not isinstance(msglist, list) or not msglist:
                 break
 
+            if since_timestamp is not None:
+                all_before = all(
+                    self._post_created_time(item) < since_timestamp
+                    for item in msglist
+                    if isinstance(item, dict)
+                )
+                if all_before:
+                    break
+
             added = 0
             for item in msglist:
                 if not isinstance(item, dict):
@@ -259,7 +277,7 @@ class QzoneClient:
                 posts.append(item)
                 added += 1
 
-                if len(posts) >= expected_total:
+                if len(posts) >= effective_num:
                     break
 
             LOGGER.debug(
@@ -282,7 +300,7 @@ class QzoneClient:
 
             time.sleep(PAGE_INTERVAL_SECONDS)
 
-        return posts[:expected_total]
+        return posts[:effective_num]
 
     def _fetch_page(self, target_qq: str, *, pos: int, num: int) -> dict[str, Any]:
         params = {
@@ -353,6 +371,32 @@ class QzoneClient:
             return value
         if isinstance(value, str) and value.strip().isdigit():
             return int(value.strip())
+        return None
+
+    @staticmethod
+    def _post_created_time(item: dict[str, Any]) -> int | None:
+        for key in ("created_time", "created_time_abs", "pubtime", "time"):
+            value = item.get(key)
+            if value is None:
+                continue
+            if isinstance(value, (int, float)):
+                ts = int(value)
+                if ts > 0:
+                    return ts
+                continue
+            if isinstance(value, str):
+                text = value.strip()
+                if not text:
+                    continue
+                if text.isdigit():
+                    ts = int(text)
+                    if ts > 0:
+                        return ts
+                    continue
+                try:
+                    return parse_datetime_string(text)
+                except ValueError:
+                    continue
         return None
 
     @staticmethod
