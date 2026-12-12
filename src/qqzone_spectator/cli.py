@@ -127,7 +127,10 @@ def require_crawl_config(config: AppConfig) -> None:
     missing: list[str] = []
     if not config.qzone_uin:
         missing.append("QZONE_UIN")
-    if not config.qzone_cookie:
+    if config.onebot_cookie_refresh:
+        if not config.onebot_base_url:
+            missing.append("ONEBOT_BASE_URL")
+    elif not config.qzone_cookie:
         missing.append("QZONE_COOKIE")
 
     if missing:

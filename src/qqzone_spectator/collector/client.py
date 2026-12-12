@@ -101,19 +101,26 @@ def cookie_value(cookie: str, key: str) -> str:
 class QzoneClient:
     def __init__(self, uin: str, cookie: str, *, timeout: int = 20) -> None:
         self.uin = uin.strip()
-        self.cookie = cookie.strip()
+        self.cookie = ""
+        self.g_tk = 0
         self.timeout = timeout
         self.session = requests.Session()
         self._nickname_cache: dict[str, str] = {}
 
         if not self.uin:
             raise ValueError("QZONE_UIN is required")
-        if not self.cookie:
+        self.update_cookie(cookie)
+
+    def update_cookie(self, cookie: str) -> None:
+        normalized = cookie.strip()
+        if not normalized:
             raise ValueError("QZONE_COOKIE is required")
 
-        skey = cookie_value(self.cookie, "p_skey") or cookie_value(self.cookie, "skey")
+        skey = cookie_value(normalized, "p_skey") or cookie_value(normalized, "skey")
         if not skey:
             raise ValueError("QZONE_COOKIE must contain p_skey or skey")
+
+        self.cookie = normalized
         self.g_tk = hash33(skey)
 
     def fetch_target_nickname(self, target_qq: str) -> str:

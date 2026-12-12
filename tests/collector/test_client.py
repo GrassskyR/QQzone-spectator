@@ -81,6 +81,25 @@ class TestQzoneClientInit:
         with pytest.raises(ValueError, match="p_skey or skey"):
             QzoneClient("12345", "uin=o12345; other=value;")
 
+    def test_update_cookie_recomputes_g_tk(self):
+        client = QzoneClient("12345", "uin=o12345; p_skey=old_key;")
+        old_gtk = client.g_tk
+
+        client.update_cookie("uin=o12345; p_skey=new_key;")
+        assert client.cookie == "uin=o12345; p_skey=new_key;"
+        assert client.g_tk == hash33("new_key")
+        assert client.g_tk != old_gtk
+
+    def test_update_cookie_invalid_preserves_previous_state(self):
+        client = QzoneClient("12345", "uin=o12345; p_skey=old_key;")
+        old_gtk = client.g_tk
+
+        with pytest.raises(ValueError, match="p_skey or skey"):
+            client.update_cookie("uin=o12345; foo=bar;")
+
+        assert client.cookie == "uin=o12345; p_skey=old_key;"
+        assert client.g_tk == old_gtk
+
 
 # ---------------------------------------------------------------------------
 # _decode_payload (static)

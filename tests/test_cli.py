@@ -108,15 +108,23 @@ class TestBuildParser:
 # require_crawl_config
 # ---------------------------------------------------------------------------
 class TestRequireCrawlConfig:
-    def _make_config(self, uin: str = "", cookie: str = "") -> AppConfig:
+    def _make_config(
+        self,
+        uin: str = "",
+        cookie: str = "",
+        *,
+        onebot_base_url: str = "",
+        onebot_cookie_refresh: bool = False,
+    ) -> AppConfig:
         return AppConfig(
             project_root=Path("."),
             db_path=Path("test.db"), media_dir=Path("media"),
             qzone_uin=uin, qzone_cookie=cookie, target_qqs=[],
             fetch_limit=1, poll_interval_seconds=30, request_timeout=5,
-            onebot_base_url="", onebot_access_token="",
+            onebot_base_url=onebot_base_url, onebot_access_token="",
             push_enabled=False,
             push_private_users=[], push_groups=[],
+            onebot_cookie_refresh=onebot_cookie_refresh,
         )
 
     def test_missing_uin(self):
@@ -129,6 +137,22 @@ class TestRequireCrawlConfig:
 
     def test_valid(self):
         require_crawl_config(self._make_config(uin="123", cookie="abc"))
+
+    def test_allows_empty_cookie_when_onebot_refresh_enabled(self):
+        require_crawl_config(
+            self._make_config(
+                uin="123",
+                cookie="",
+                onebot_base_url="http://127.0.0.1:5700",
+                onebot_cookie_refresh=True,
+            )
+        )
+
+    def test_missing_onebot_url_when_onebot_refresh_enabled(self):
+        with pytest.raises(RuntimeError, match="ONEBOT_BASE_URL"):
+            require_crawl_config(
+                self._make_config(uin="123", cookie="", onebot_cookie_refresh=True)
+            )
 
 
 class TestMain:

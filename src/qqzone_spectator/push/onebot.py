@@ -6,7 +6,10 @@ from typing import Any
 
 import requests
 
+from ..collector.client import cookie_value
 from ..models import QzonePost
+
+QZONE_COOKIE_DOMAINS = ("user.qzone.qq.com", "qzone.qq.com")
 
 
 class OneBotClient:
@@ -23,6 +26,34 @@ class OneBotClient:
 
     def send_group_msg(self, group_id: int, message: str) -> dict[str, Any]:
         return self._request("send_group_msg", {"group_id": group_id, "message": message})
+
+    def get_cookies(self, domain: str = "user.qzone.qq.com") -> str:
+        result = self._request("get_cookies", {"domain": domain})
+        data = result.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError(f"OneBot get_cookies returned invalid data: {result}")
+
+        cookies = str(data.get("cookies", "")).strip()
+        if not cookies:
+            raise RuntimeError(f"OneBot get_cookies returned empty cookies for domain={domain}")
+        return cookies
+
+    def get_qzone_cookies(self) -> str:
+        last_error: Exception | None = None
+        for domain in QZONE_COOKIE_DOMAINS:
+            try:
+                cookies = self.get_cookies(domain)
+            except Exception as exc:
+                last_error = exc
+                continue
+
+            if cookie_value(cookies, "p_skey") or cookie_value(cookies, "skey"):
+                return cookies
+            last_error = RuntimeError(
+                f"OneBot get_cookies for domain={domain} did not contain p_skey or skey"
+            )
+
+        raise RuntimeError(f"Failed to fetch QZone cookies via OneBot: {last_error}")
 
     def _request(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}

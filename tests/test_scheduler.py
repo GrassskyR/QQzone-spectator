@@ -623,3 +623,70 @@ class TestCrawlOnceWithSinceUntil:
 
         mock_qzone.fetch_posts.assert_called_once_with("123", num=20, since_timestamp=None)
         assert result["skipped_after_end"] == 0
+
+
+class TestOneBotCookieRefresh:
+    def test_from_config_bootstraps_cookie_when_empty(self, tmp_path: Path):
+        db = Database(tmp_path / "test.db")
+        db.init_schema()
+        config = AppConfig(
+            project_root=tmp_path,
+            db_path=tmp_path / "test.db",
+            media_dir=tmp_path / "media",
+            qzone_uin="100",
+            qzone_cookie="",
+            target_qqs=["123"],
+            fetch_limit=20,
+            poll_interval_seconds=300,
+            request_timeout=10,
+            onebot_base_url="http://127.0.0.1:5700",
+            onebot_access_token="tok",
+            push_enabled=False,
+            push_private_users=[],
+            push_groups=[],
+            onebot_cookie_refresh=True,
+        )
+
+        with patch("qqzone_spectator.scheduler.OneBotClient") as mock_onebot_cls:
+            mock_onebot = mock_onebot_cls.return_value
+            mock_onebot.get_qzone_cookies.return_value = "uin=o100; p_skey=boot_key;"
+            svc = SchedulerService.from_config(config, db)
+
+        mock_onebot.get_qzone_cookies.assert_called_once_with()
+        assert svc.onebot_client is mock_onebot
+        assert svc.qzone_client.cookie == "uin=o100; p_skey=boot_key;"
+
+    def test_crawl_once_refreshes_cookie_on_auth_error_and_retries(self, tmp_path: Path):
+        mock_onebot = MagicMock(spec=OneBotClient)
+        mock_onebot.get_qzone_cookies.return_value = "uin=o100; p_skey=refreshed;"
+        svc, db, mock_qzone, mock_dl = _make_service(
+            tmp_path, targets=["123"], onebot=mock_onebot, push_enabled=False
+        )
+        svc.config.onebot_cookie_refresh = True
+        mock_qzone.fetch_posts.side_effect = [
+            QzoneAuthError(-3000, "请先登录空间"),
+            [_make_raw_post("t1")],
+        ]
+        mock_dl.download_image.return_value = None
+
+        result = svc.crawl_once(push_enabled=False)
+
+        assert result["inserted"] == 1
+        mock_onebot.get_qzone_cookies.assert_called_once_with()
+        mock_qzone.update_cookie.assert_called_once_with("uin=o100; p_skey=refreshed;")
+        assert mock_qzone.fetch_posts.call_count == 2
+
+    def test_crawl_once_raises_auth_error_when_refresh_fails(self, tmp_path: Path):
+        mock_onebot = MagicMock(spec=OneBotClient)
+        mock_onebot.get_qzone_cookies.side_effect = RuntimeError("onebot offline")
+        svc, _, mock_qzone, _ = _make_service(
+            tmp_path, targets=["123"], onebot=mock_onebot, push_enabled=False
+        )
+        svc.config.onebot_cookie_refresh = True
+        mock_qzone.fetch_posts.side_effect = QzoneAuthError(-3000, "请先登录空间")
+
+        with pytest.raises(QzoneAuthError):
+            svc.crawl_once(push_enabled=False)
+
+        mock_onebot.get_qzone_cookies.assert_called_once_with()
+        mock_qzone.update_cookie.assert_not_called()

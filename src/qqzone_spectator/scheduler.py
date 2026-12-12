@@ -57,24 +57,30 @@ class SchedulerService:
 
     @classmethod
     def from_config(cls, config: AppConfig, db: Database) -> "SchedulerService":
-        qzone_client = QzoneClient(
-            config.qzone_uin,
-            config.qzone_cookie,
-            timeout=config.request_timeout,
-        )
         downloader = MediaDownloader(config.media_dir)
 
         onebot_client: OneBotClient | None = None
-        if (
+        need_push_client = (
             config.push_enabled
-            and config.onebot_base_url
-            and (config.push_private_users or config.push_groups)
-        ):
+            and bool(config.push_private_users or config.push_groups)
+        )
+        if config.onebot_base_url and (need_push_client or config.onebot_cookie_refresh):
             onebot_client = OneBotClient(
                 config.onebot_base_url,
                 access_token=config.onebot_access_token,
                 timeout=config.request_timeout,
             )
+
+        initial_cookie = config.qzone_cookie
+        if not initial_cookie and config.onebot_cookie_refresh and onebot_client is not None:
+            initial_cookie = onebot_client.get_qzone_cookies()
+            LOGGER.info("COOKIE_BOOTSTRAP_SUCCESS source=onebot")
+
+        qzone_client = QzoneClient(
+            config.qzone_uin,
+            initial_cookie,
+            timeout=config.request_timeout,
+        )
 
         return cls(
             config=config,
@@ -83,6 +89,20 @@ class SchedulerService:
             downloader=downloader,
             onebot_client=onebot_client,
         )
+
+    def refresh_qzone_cookie(self) -> bool:
+        if not self.config.onebot_cookie_refresh or self.onebot_client is None:
+            return False
+
+        try:
+            new_cookie = self.onebot_client.get_qzone_cookies()
+            self.qzone_client.update_cookie(new_cookie)
+        except (requests.RequestException, RuntimeError, ValueError) as exc:
+            LOGGER.error("COOKIE_REFRESH_FAILED source=onebot error=%s", exc)
+            return False
+
+        LOGGER.info("COOKIE_REFRESH_SUCCESS source=onebot")
+        return True
 
     def crawl_once(
         self,
@@ -118,9 +138,16 @@ class SchedulerService:
         try:
             for target_qq in targets:
                 LOGGER.info("TARGET_START qq=%s", target_qq)
-                raw_posts = self.qzone_client.fetch_posts(
-                    target_qq, num=effective_fetch_limit, since_timestamp=published_after
-                )
+                try:
+                    raw_posts = self.qzone_client.fetch_posts(
+                        target_qq, num=effective_fetch_limit, since_timestamp=published_after
+                    )
+                except QzoneAuthError:
+                    if not self.refresh_qzone_cookie():
+                        raise
+                    raw_posts = self.qzone_client.fetch_posts(
+                        target_qq, num=effective_fetch_limit, since_timestamp=published_after
+                    )
                 posts = parse_posts(target_qq, raw_posts)
                 self._populate_author_names(target_qq, posts)
                 fetched_posts += len(posts)
